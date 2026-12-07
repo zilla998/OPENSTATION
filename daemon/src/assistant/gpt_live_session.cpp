@@ -101,7 +101,9 @@ void AssistantManager::gpt_live_session_worker(TriggerSource src, AssistantConfi
                     }
                     tool_executing.store(false);
                 }
-                if (const auto* stop = result.get("stopSession"); stop && stop->as_bool()) {
+                // Keep the GPT-Live conversation open after adjusting volume.
+                if (const auto* stop = result.get("stopSession");
+                    name != "set_volume" && stop && stop->as_bool()) {
                     stop_after_reply.store(true);
                 }
                 const auto* ok = result.get("ok");
