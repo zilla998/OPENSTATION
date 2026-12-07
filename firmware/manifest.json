@@ -3,13 +3,13 @@
   "device": "yandexstation_2",
   "version": "1.6.69",
   "autonomous": true,
-  "changelog": "GPT‑Live использует сохранённый характер и инструкции и поддерживает голосовое управление громкостью, музыкой, таймерами, подсветкой, ТВ и другими функциями станции.",
-  "buildTimeUtc": "2026-12-07T08:26:08Z",
+  "changelog": "GPT‑Live продолжает голосовой диалог после изменения громкости станции.",
+  "buildTimeUtc": "2026-12-07T09:00:51Z",
   "files": {
     "daemon": {
       "fileName": "openstationd",
-      "size": 4939312,
-      "sha256": "f3a0071cae1ed806f429d870c2ae7374103f46e24b3f7c2129f0a801ce12657d"
+      "size": 4938944,
+      "sha256": "aa3d3ee0f4504ef860e3f5e5b578cfcb155b82960826a9fc0cdaba4de541881e"
     },
     "bootlogod": {
       "fileName": "bootlogod",
