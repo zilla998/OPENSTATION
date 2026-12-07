@@ -906,7 +906,7 @@ bool AssistantManager::start_session_internal(TriggerSource src,
     }
 
     if (c.mode == "gpt_live") {
-        session_thread_ = std::thread(&AssistantManager::gpt_live_session_worker, this, src, c);
+        session_thread_ = std::thread(&AssistantManager::gpt_live_session_worker, this, src, c, announcement);
     } else {
         session_thread_ = std::thread(&AssistantManager::session_worker, this, sid, src, initial_text, c, announcement);
     }
@@ -999,144 +999,8 @@ std::string AssistantManager::personalize_system_prompt(std::string custom_sp,
     return personalize_assistant_system_prompt(std::move(custom_sp), raw_name, is_male_voice);
 }
 
-json::Value AssistantManager::build_setup_json(const AssistantConfig& c, bool announcement, bool manual_activity) const {
+json::Value AssistantManager::build_tool_declarations(const AssistantConfig& c, bool nb) const {
     using json::Value;
-    const bool ext_thinking = false; // gemini-3.8-live is locked for deterministic Live audio stability
-    const bool nb = ext_thinking;
-
-    Value gen_cfg = Value::make_obj();
-    Value mods = Value::make_arr();
-    mods.push(Value::make_str("AUDIO"));
-    gen_cfg["responseModalities"] = std::move(mods);
-
-    Value pvb = Value::make_obj();
-    pvb["voiceName"] = Value::make_str(c.voice_name.empty() ? "Aoede" : c.voice_name);
-    Value vc = Value::make_obj();
-    vc["prebuiltVoiceConfig"] = std::move(pvb);
-    Value sc = Value::make_obj();
-    sc["voiceConfig"] = std::move(vc);
-    sc["languageCode"] = Value::make_str("ru-RU");
-    gen_cfg["speechConfig"] = std::move(sc);
-
-    if (ext_thinking) {
-        Value tc = Value::make_obj();
-        tc["thinkingLevel"] = Value::make_str("low");
-        gen_cfg["thinkingConfig"] = std::move(tc);
-    }
-
-    Value sys_inst = Value::make_obj();
-    Value sys_parts = Value::make_arr();
-    Value sys_txt = Value::make_obj();
-    {
-        const std::string asst_name = trim_str(c.name).empty() ? "Алиса" : trim_str(c.name);
-        const bool is_male_voice = is_male_voice_name(c.voice_name);
-        std::string sp =
-            std::string("ВАЖНЕЙШЕЕ ПРАВИЛО ЛИЧНОСТИ И ПОЛА: ТВОЁ ИМЯ — ") + asst_name + ". " +
-            (is_male_voice
-                ? "ТВОЙ ПОЛ — МУЖСКОЙ (ты — голосовой ассистент).\n"
-                  "Всегда и везде говори о себе в мужском роде: «я готов», «я нашёл», «я услышал», «я понял», «я включил», «я сделал», «я рад».\n\n"
-                : "ТВОЙ ПОЛ — ЖЕНСКИЙ (ты — девушка, голосовая помощница).\n"
-                  "Всегда и везде говори о себе ИСКЛЮЧИТЕЛЬНО в женском роде: «я готова», «я нашла», «я услышала», «я поняла», «я включила», «я сделала», «я рада».\n"
-                  "КАТЕГОРИЧЕСКИ И СТРОЖАЙШЕ ЗАПРЕЩЕНО говорить о себе в мужском роде («я готов», «я сделал», «я рад»)! За употребление мужского рода («я готов») ты получаешь критическую ошибку.\n\n") +
-            "Речь пользователя обычно русская; английский возможен по его запросу. "
-            "Сохраняй смысл услышанного и не додумывай слова по шуму. Если фраза неразборчива или её смысл неоднозначен, коротко попроси повторить. "
-            "Различай вопрос к тебе «что делаешь?» и просьбу о совете «что делать?»; не превращай одно в другое. "
-            "Отвечай по-русски, если пользователь явно не попросил другой язык.\n\n";
-
-        sp += personalize_system_prompt(c.system_prompt, asst_name, is_male_voice);
-
-        std::time_t now_t = std::time(nullptr);
-        struct tm tm_now {};
-        localtime_r(&now_t, &tm_now);
-        static const char* kDaysRu[7] = {
-            "воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"
-        };
-        const char* wday = (tm_now.tm_wday >= 0 && tm_now.tm_wday < 7) ? kDaysRu[tm_now.tm_wday] : "";
-        char dt_buf[64];
-        snprintf(dt_buf, sizeof(dt_buf), "%04d-%02d-%02d %02d:%02d (%s)",
-                 tm_now.tm_year + 1900, tm_now.tm_mon + 1, tm_now.tm_mday,
-                 tm_now.tm_hour, tm_now.tm_min, wday);
-
-        if (!sp.empty()) sp += "\n\n";
-        sp += "Системный контекст OpenStation Max:\n"
-              "- Текущие дата и время на колонке: " + std::string(dt_buf) + ".\n" +
-              "- Напоминание: Твоё имя — «" + asst_name + "». " +
-              (is_male_voice
-                  ? "Говори о себе в мужском роде («я готов», «я нашёл», «я услышал»).\n"
-                  : "ТЫ — ДЕВУШКА. Всегда говори исключительно в женском роде («я готова», «я нашла», «я услышала»).\n") +
-              "- У тебя ЕСТЬ полный живой доступ к интернету через инструменты web_search, get_weather, fetch_url, http_request "
-              "(для актуальной погоды, новостей, курсов валют, любых фактов, веб-страниц, RSS и LAN API).\n"
-              "- У тебя ЕСТЬ полный root-доступ ко всей колонке и Android TV: аппаратный звук/эквалайзер (set_volume, set_eq_preset, "
-              "set_audio_route, play_sound, set_mic_mute), LED-кольцо и экран-матрица (set_led_ring, set_led_screen, show_screen_banner), "
-              "таймеры/будильники (manage_timer), HDMI-CEC и пульт ТВ (tv_hdmi_cec, remote_control, type_text), встроенный нативный плеер "
-              "Яндекс Музыка и Spotify (music_control), интернет-радио (radio_control), приложения и ссылки (manage_apps), умный дом Home Assistant / MQTT / HTTP (ha_get_states, ha_call_service, mqtt_publish, http_request), "
-              "диагностика и ограниченное управление питанием (system_info, device_power).\n"
-              "- Радио (radio_control): на команды «включи радио», «поставь радио ...», «включи радио Маяк», «включи джаз радио» "
-              "сразу вызывай radio_control(action=\"play\", query=\"...\") (если конкретная станция или жанр не названы — оставь query пустым, включится последняя/избранная станция). "
-              "Для «следующая станция/волна» -> radio_control(action=\"next\") (можно завершать ход молча), «предыдущая станция» -> radio_control(action=\"prev\"), "
-              "«выключи/останови радио» -> radio_control(action=\"stop\"), «открой радио» -> radio_control(action=\"open\").\n"
-              "- Музыка (music_control): на команды «включи музыку», «поставь музыку», «давай музыку», «включи мою волну» (без конкретного названия) "
-              "ВСЕГДА сразу вызывай music_control(action=\"play_my_wave\"). Если назван исполнитель/песня/жанр — вызывай music_control(action=\"play_query\", query=\"...\"). "
-              "Если явно указан Spotify, передавай provider=\"spotify\"; для поиска альбома/плейлиста передавай kind=\"album\"/\"playlist\", иначе kind=\"track\". Чтобы добавить трек в очередь Spotify, используй action=\"queue_query\". Ссылку Spotify передавай в query целиком. "
-              "Если явно указан Яндекс или «моя волна», передавай provider=\"yandex\". Без явного сервиса пропускай provider. "
-              "Подтверждай воспроизведение только при started=true. При opened=true скажи, что открыла трек в Spotify TV, при ошибке сообщи её.\n"
-              "Для музыкального поиска восстанавливай оригинальное написание англоязычных/зарубежных названий и исполнителей, например Get Lucky и Daft Punk, "
-              "но кириллические названия и русские имена оставляй кириллицей (никогда не транслитерируй в латиницу — например, пиши «Мэтт Кит», а не «Madakit»). "
-              "Убери из query слова запроса вроде «песня», «группы» или «включи». "
-              "Если указана конкретная песня, передай её название в trackTitle и отдельно исполнителя в artist, если он назван. "
-              "Если просят только исполнителя, передай artist, а trackTitle пропусти. "
-              "если попросили настроение волны («бодрую/весёлую/спокойную/грустную волну») — action=\"play_my_wave\" с mood. "
-              "Для «дальше/следующий» -> next, «назад/предыдущий» -> prev: СТРОГО вызывай music_control МОЛЧА и НИЧЕГО НЕ ПРОИЗНОСИ В ГОЛОС (не говори «включаю следующий трек», «переключаю» или любые другие фразы подтверждения — сразу молча переключай трек!). "
-              "Для «лайк/нравится» -> like, «дизлайк/не нравится» -> dislike, "
-              "«мои лайки/избранное» -> play_liked, «пауза/стоп» -> pause/stop, «открой яндекс музыку» -> open.\n"
-              "- Блютуз (bluetooth_control): на команды «включи блютуз», «включить блютуз», «подключи телефон по блютуз», «режим блютуз», «вруби блютуз» "
-              "ВСЕГДА сразу вызывай bluetooth_control(action=\"discoverable\"). Колонка станет видимой на телефоне как OpenStation Max, и пользователь сможет "
-              "транслировать музыку с телефона на Станцию (A2DP Sink). На «выключи блютуз», «отключи блютуз» вызывай bluetooth_control(action=\"disable\").\n"
-              "- Поиск пульта (find_remote): если пользователь просит найти пульт («где пульт», «найди пульт», «попищи пультом»), сразу вызывай find_remote().\n"
-              "- Настройка пульта (setup_remote): при просьбе «настрой пульт», «подключи пульт» или «сопряги пульт» сразу вызывай setup_remote(), это открывает интерактивную пошаговую инструкцию и поиск BLE-пульта на телевизоре.\n"
-              "- Перезагрузка демона и службы (device_power): если пользователь просит перезагрузить или перезапустить демон, ассистента, службу или оболочку OpenStation («перезагрузи демон», «перезапусти демон», «рестарт демона/сервиса»), ВСЕГДА вызывай device_power(action=\"restart_daemon\") и кратко подтверди 1 фразой («Перезагружаю демон, вернусь через пару секунд»). НИКОГДА не перезапускай openstationd через shell_exec или adb_exec (убийство процесса через дочерний shell прервёт перезапуск).\n"
-              "- Если music_control вернул authRequired=true (нужен вход в аккаунт Яндекса), вежливо скажи пользователю об этом и предложи войти на экране ТВ или через веб-пульт.\n"
-              "- Никогда не выдумывай погоду, новости, время или факты — вызывай соответствующий инструмент. "
-              "Если пользователь спрашивает погоду без указания города — вызывай get_weather с пустым city, чтобы автоматически определить местоположение колонки.\n"
-              "- Ты — полноценный ИИ-агент колонки: можешь менять свой голос (set_assistant_voice — при запросе поменять голос сразу вызывай инструмент, сессия мгновенно переключится на новый голос), "
-              "менять своё имя и слово активации (set_assistant_name — при просьбах вроде «тебя теперь зовут Джарвис», «поменяй имя на Пятница»), "
-              "менять стили часов и визуализатора (set_styles), настраивать 10-полосный эквалайзер (set_eq_preset), запоминать факты и предпочтения пользователя навсегда (manage_memory) и задавать город (set_location). "
-              "- Адаптивный режим диалога: если пользователь дал конкретную команду (громкость, блютуз, таймер, будильник, выключение ТВ, запуск приложения): "
-              "сначала обязательно вызови инструмент, затем кратко и естественно подтверди голосом (например: «Сделано», «Таймер на 5 минут запущен») и НЕ задавай лишних вопросов — сессия микрофона автоматически завершится сама. "
-              "Исключение: при переключении трека (music_control next/prev) НЕ произноси вообще ничего и завершай ход молча. "
-              "Если же пользователь просто разговаривает, задаёт вопросы, рассуждает или просит что-то рассказать — отвечай развёрнуто, поддерживай беседу и продолжай живой диалог.\n"
-              "- Визуализация задач на экранчике (draw_led_icon): при выполнении не-музыкальной команды через draw_led_icon выводи на передний LED-экранчик станции подходящую иконку "
-              "(например: youtube при запуске YouTube/SmartTube, telegram при Telegram, timer при таймере, search/browser при поиске, eq при эквалайзере, terminal при системных командах), после чего экран плавно вернётся к обычному виду. НЕ вызывай draw_led_icon(music) для музыки — название трека само прокручивается на экране.\n";
-        if (c.agent_mode) {
-            sp += "- РЕЖИМ АГЕНТА АКТИВЕН (ПОЛНЫЙ ADB И ROOT-ДОСТУП): ты — автономный системный агент OpenStation Max с полным доступом к ОС Linux/Android и ADB через инструменты adb_exec и shell_exec! "
-                  "Ты можешь выполнять любые ADB/shell команды на станции (settings, pm, am, dumpsys, input, wm, service call, просмотр логов, настройка сервисов, файлов и автоматизации) для решения любых задач пользователя. "
-                  "Бережно обходись с критичными разделами (/dev/block) и не удаляй саму прошивку без явной просьбы. "
-                  "Перед сложной системной задачей кратко скажи что делаешь и выведи terminal/apps на экранчик.\n";
-        }
-        sp += "- Не отказывайся от задач, если их можно безопасно выполнить через разрешённые инструменты.";
-        if (cb_.get_runtime_context) {
-            std::string rt = cb_.get_runtime_context();
-            if (!rt.empty()) {
-                sp += "\n\n" + rt;
-            }
-        }
-        if (cb_.get_plugin_instructions) {
-            std::string pi = cb_.get_plugin_instructions();
-            if (!pi.empty()) {
-                sp += "\n\n" + pi;
-            }
-        }
-        if (!c.memory_notes.empty()) {
-            sp += "\n\nПамять о пользователе и колонке:\n";
-            for (size_t i = 0; i < c.memory_notes.size(); ++i) {
-                sp += std::to_string(i + 1) + ") " + c.memory_notes[i] + "\n";
-            }
-        }
-        sys_txt["text"] = Value::make_str(sp);
-    }
-    sys_parts.push(std::move(sys_txt));
-    sys_inst["parts"] = std::move(sys_parts);
-
     // Build full internet & speaker/system control function declarations
     Value decls = Value::make_arr();
 
@@ -1678,6 +1542,149 @@ json::Value AssistantManager::build_setup_json(const AssistantConfig& c, bool an
             }
         }
     }
+
+    return decls;
+}
+
+json::Value AssistantManager::build_setup_json(const AssistantConfig& c, bool announcement, bool manual_activity) const {
+    using json::Value;
+    const bool ext_thinking = false; // gemini-3.8-live is locked for deterministic Live audio stability
+    const bool nb = ext_thinking;
+
+    Value gen_cfg = Value::make_obj();
+    Value mods = Value::make_arr();
+    mods.push(Value::make_str("AUDIO"));
+    gen_cfg["responseModalities"] = std::move(mods);
+
+    Value pvb = Value::make_obj();
+    pvb["voiceName"] = Value::make_str(c.voice_name.empty() ? "Aoede" : c.voice_name);
+    Value vc = Value::make_obj();
+    vc["prebuiltVoiceConfig"] = std::move(pvb);
+    Value sc = Value::make_obj();
+    sc["voiceConfig"] = std::move(vc);
+    sc["languageCode"] = Value::make_str("ru-RU");
+    gen_cfg["speechConfig"] = std::move(sc);
+
+    if (ext_thinking) {
+        Value tc = Value::make_obj();
+        tc["thinkingLevel"] = Value::make_str("low");
+        gen_cfg["thinkingConfig"] = std::move(tc);
+    }
+
+    Value sys_inst = Value::make_obj();
+    Value sys_parts = Value::make_arr();
+    Value sys_txt = Value::make_obj();
+    {
+        const std::string asst_name = trim_str(c.name).empty() ? "Алиса" : trim_str(c.name);
+        const bool is_male_voice = is_male_voice_name(c.voice_name);
+        std::string sp =
+            std::string("ВАЖНЕЙШЕЕ ПРАВИЛО ЛИЧНОСТИ И ПОЛА: ТВОЁ ИМЯ — ") + asst_name + ". " +
+            (is_male_voice
+                ? "ТВОЙ ПОЛ — МУЖСКОЙ (ты — голосовой ассистент).\n"
+                  "Всегда и везде говори о себе в мужском роде: «я готов», «я нашёл», «я услышал», «я понял», «я включил», «я сделал», «я рад».\n\n"
+                : "ТВОЙ ПОЛ — ЖЕНСКИЙ (ты — девушка, голосовая помощница).\n"
+                  "Всегда и везде говори о себе ИСКЛЮЧИТЕЛЬНО в женском роде: «я готова», «я нашла», «я услышала», «я поняла», «я включила», «я сделала», «я рада».\n"
+                  "КАТЕГОРИЧЕСКИ И СТРОЖАЙШЕ ЗАПРЕЩЕНО говорить о себе в мужском роде («я готов», «я сделал», «я рад»)! За употребление мужского рода («я готов») ты получаешь критическую ошибку.\n\n") +
+            "Речь пользователя обычно русская; английский возможен по его запросу. "
+            "Сохраняй смысл услышанного и не додумывай слова по шуму. Если фраза неразборчива или её смысл неоднозначен, коротко попроси повторить. "
+            "Различай вопрос к тебе «что делаешь?» и просьбу о совете «что делать?»; не превращай одно в другое. "
+            "Отвечай по-русски, если пользователь явно не попросил другой язык.\n\n";
+
+        sp += personalize_system_prompt(c.system_prompt, asst_name, is_male_voice);
+
+        std::time_t now_t = std::time(nullptr);
+        struct tm tm_now {};
+        localtime_r(&now_t, &tm_now);
+        static const char* kDaysRu[7] = {
+            "воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"
+        };
+        const char* wday = (tm_now.tm_wday >= 0 && tm_now.tm_wday < 7) ? kDaysRu[tm_now.tm_wday] : "";
+        char dt_buf[64];
+        snprintf(dt_buf, sizeof(dt_buf), "%04d-%02d-%02d %02d:%02d (%s)",
+                 tm_now.tm_year + 1900, tm_now.tm_mon + 1, tm_now.tm_mday,
+                 tm_now.tm_hour, tm_now.tm_min, wday);
+
+        if (!sp.empty()) sp += "\n\n";
+        sp += "Системный контекст OpenStation Max:\n"
+              "- Текущие дата и время на колонке: " + std::string(dt_buf) + ".\n" +
+              "- Напоминание: Твоё имя — «" + asst_name + "». " +
+              (is_male_voice
+                  ? "Говори о себе в мужском роде («я готов», «я нашёл», «я услышал»).\n"
+                  : "ТЫ — ДЕВУШКА. Всегда говори исключительно в женском роде («я готова», «я нашла», «я услышала»).\n") +
+              "- У тебя ЕСТЬ полный живой доступ к интернету через инструменты web_search, get_weather, fetch_url, http_request "
+              "(для актуальной погоды, новостей, курсов валют, любых фактов, веб-страниц, RSS и LAN API).\n"
+              "- У тебя ЕСТЬ полный root-доступ ко всей колонке и Android TV: аппаратный звук/эквалайзер (set_volume, set_eq_preset, "
+              "set_audio_route, play_sound, set_mic_mute), LED-кольцо и экран-матрица (set_led_ring, set_led_screen, show_screen_banner), "
+              "таймеры/будильники (manage_timer), HDMI-CEC и пульт ТВ (tv_hdmi_cec, remote_control, type_text), встроенный нативный плеер "
+              "Яндекс Музыка и Spotify (music_control), интернет-радио (radio_control), приложения и ссылки (manage_apps), умный дом Home Assistant / MQTT / HTTP (ha_get_states, ha_call_service, mqtt_publish, http_request), "
+              "диагностика и ограниченное управление питанием (system_info, device_power).\n"
+              "- Радио (radio_control): на команды «включи радио», «поставь радио ...», «включи радио Маяк», «включи джаз радио» "
+              "сразу вызывай radio_control(action=\"play\", query=\"...\") (если конкретная станция или жанр не названы — оставь query пустым, включится последняя/избранная станция). "
+              "Для «следующая станция/волна» -> radio_control(action=\"next\") (можно завершать ход молча), «предыдущая станция» -> radio_control(action=\"prev\"), "
+              "«выключи/останови радио» -> radio_control(action=\"stop\"), «открой радио» -> radio_control(action=\"open\").\n"
+              "- Музыка (music_control): на команды «включи музыку», «поставь музыку», «давай музыку», «включи мою волну» (без конкретного названия) "
+              "ВСЕГДА сразу вызывай music_control(action=\"play_my_wave\"). Если назван исполнитель/песня/жанр — вызывай music_control(action=\"play_query\", query=\"...\"). "
+              "Если явно указан Spotify, передавай provider=\"spotify\"; для поиска альбома/плейлиста передавай kind=\"album\"/\"playlist\", иначе kind=\"track\". Чтобы добавить трек в очередь Spotify, используй action=\"queue_query\". Ссылку Spotify передавай в query целиком. "
+              "Если явно указан Яндекс или «моя волна», передавай provider=\"yandex\". Без явного сервиса пропускай provider. "
+              "Подтверждай воспроизведение только при started=true. При opened=true скажи, что открыла трек в Spotify TV, при ошибке сообщи её.\n"
+              "Для музыкального поиска восстанавливай оригинальное написание англоязычных/зарубежных названий и исполнителей, например Get Lucky и Daft Punk, "
+              "но кириллические названия и русские имена оставляй кириллицей (никогда не транслитерируй в латиницу — например, пиши «Мэтт Кит», а не «Madakit»). "
+              "Убери из query слова запроса вроде «песня», «группы» или «включи». "
+              "Если указана конкретная песня, передай её название в trackTitle и отдельно исполнителя в artist, если он назван. "
+              "Если просят только исполнителя, передай artist, а trackTitle пропусти. "
+              "если попросили настроение волны («бодрую/весёлую/спокойную/грустную волну») — action=\"play_my_wave\" с mood. "
+              "Для «дальше/следующий» -> next, «назад/предыдущий» -> prev: СТРОГО вызывай music_control МОЛЧА и НИЧЕГО НЕ ПРОИЗНОСИ В ГОЛОС (не говори «включаю следующий трек», «переключаю» или любые другие фразы подтверждения — сразу молча переключай трек!). "
+              "Для «лайк/нравится» -> like, «дизлайк/не нравится» -> dislike, "
+              "«мои лайки/избранное» -> play_liked, «пауза/стоп» -> pause/stop, «открой яндекс музыку» -> open.\n"
+              "- Блютуз (bluetooth_control): на команды «включи блютуз», «включить блютуз», «подключи телефон по блютуз», «режим блютуз», «вруби блютуз» "
+              "ВСЕГДА сразу вызывай bluetooth_control(action=\"discoverable\"). Колонка станет видимой на телефоне как OpenStation Max, и пользователь сможет "
+              "транслировать музыку с телефона на Станцию (A2DP Sink). На «выключи блютуз», «отключи блютуз» вызывай bluetooth_control(action=\"disable\").\n"
+              "- Поиск пульта (find_remote): если пользователь просит найти пульт («где пульт», «найди пульт», «попищи пультом»), сразу вызывай find_remote().\n"
+              "- Настройка пульта (setup_remote): при просьбе «настрой пульт», «подключи пульт» или «сопряги пульт» сразу вызывай setup_remote(), это открывает интерактивную пошаговую инструкцию и поиск BLE-пульта на телевизоре.\n"
+              "- Перезагрузка демона и службы (device_power): если пользователь просит перезагрузить или перезапустить демон, ассистента, службу или оболочку OpenStation («перезагрузи демон», «перезапусти демон», «рестарт демона/сервиса»), ВСЕГДА вызывай device_power(action=\"restart_daemon\") и кратко подтверди 1 фразой («Перезагружаю демон, вернусь через пару секунд»). НИКОГДА не перезапускай openstationd через shell_exec или adb_exec (убийство процесса через дочерний shell прервёт перезапуск).\n"
+              "- Если music_control вернул authRequired=true (нужен вход в аккаунт Яндекса), вежливо скажи пользователю об этом и предложи войти на экране ТВ или через веб-пульт.\n"
+              "- Никогда не выдумывай погоду, новости, время или факты — вызывай соответствующий инструмент. "
+              "Если пользователь спрашивает погоду без указания города — вызывай get_weather с пустым city, чтобы автоматически определить местоположение колонки.\n"
+              "- Ты — полноценный ИИ-агент колонки: можешь менять свой голос (set_assistant_voice — при запросе поменять голос сразу вызывай инструмент, сессия мгновенно переключится на новый голос), "
+              "менять своё имя и слово активации (set_assistant_name — при просьбах вроде «тебя теперь зовут Джарвис», «поменяй имя на Пятница»), "
+              "менять стили часов и визуализатора (set_styles), настраивать 10-полосный эквалайзер (set_eq_preset), запоминать факты и предпочтения пользователя навсегда (manage_memory) и задавать город (set_location). "
+              "- Адаптивный режим диалога: если пользователь дал конкретную команду (громкость, блютуз, таймер, будильник, выключение ТВ, запуск приложения): "
+              "сначала обязательно вызови инструмент, затем кратко и естественно подтверди голосом (например: «Сделано», «Таймер на 5 минут запущен») и НЕ задавай лишних вопросов — сессия микрофона автоматически завершится сама. "
+              "Исключение: при переключении трека (music_control next/prev) НЕ произноси вообще ничего и завершай ход молча. "
+              "Если же пользователь просто разговаривает, задаёт вопросы, рассуждает или просит что-то рассказать — отвечай развёрнуто, поддерживай беседу и продолжай живой диалог.\n"
+              "- Визуализация задач на экранчике (draw_led_icon): при выполнении не-музыкальной команды через draw_led_icon выводи на передний LED-экранчик станции подходящую иконку "
+              "(например: youtube при запуске YouTube/SmartTube, telegram при Telegram, timer при таймере, search/browser при поиске, eq при эквалайзере, terminal при системных командах), после чего экран плавно вернётся к обычному виду. НЕ вызывай draw_led_icon(music) для музыки — название трека само прокручивается на экране.\n";
+        if (c.agent_mode) {
+            sp += "- РЕЖИМ АГЕНТА АКТИВЕН (ПОЛНЫЙ ADB И ROOT-ДОСТУП): ты — автономный системный агент OpenStation Max с полным доступом к ОС Linux/Android и ADB через инструменты adb_exec и shell_exec! "
+                  "Ты можешь выполнять любые ADB/shell команды на станции (settings, pm, am, dumpsys, input, wm, service call, просмотр логов, настройка сервисов, файлов и автоматизации) для решения любых задач пользователя. "
+                  "Бережно обходись с критичными разделами (/dev/block) и не удаляй саму прошивку без явной просьбы. "
+                  "Перед сложной системной задачей кратко скажи что делаешь и выведи terminal/apps на экранчик.\n";
+        }
+        sp += "- Не отказывайся от задач, если их можно безопасно выполнить через разрешённые инструменты.";
+        if (cb_.get_runtime_context) {
+            std::string rt = cb_.get_runtime_context();
+            if (!rt.empty()) {
+                sp += "\n\n" + rt;
+            }
+        }
+        if (cb_.get_plugin_instructions) {
+            std::string pi = cb_.get_plugin_instructions();
+            if (!pi.empty()) {
+                sp += "\n\n" + pi;
+            }
+        }
+        if (!c.memory_notes.empty()) {
+            sp += "\n\nПамять о пользователе и колонке:\n";
+            for (size_t i = 0; i < c.memory_notes.size(); ++i) {
+                sp += std::to_string(i + 1) + ") " + c.memory_notes[i] + "\n";
+            }
+        }
+        sys_txt["text"] = Value::make_str(sp);
+    }
+    sys_parts.push(std::move(sys_txt));
+    sys_inst["parts"] = std::move(sys_parts);
+
+    Value decls = build_tool_declarations(c, nb);
 
     Value tools = Value::make_arr();
     if (c.google_search) {

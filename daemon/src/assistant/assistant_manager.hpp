@@ -103,7 +103,7 @@ private:
                         std::string initial_text,
                         AssistantConfig cfg_snap,
                         bool announcement);
-    void gpt_live_session_worker(TriggerSource src, AssistantConfig config);
+    void gpt_live_session_worker(TriggerSource src, AssistantConfig config, bool announcement);
     void abort_active_session_locked();
     void start_quick_command_worker();
 
@@ -112,6 +112,7 @@ private:
     void emit_event(const std::string& kind, const std::string& role = "", const std::string& text = "");
     void set_error(const std::string& msg, bool play_chime = true);
 
+    json::Value build_tool_declarations(const AssistantConfig& c, bool non_blocking) const;
     json::Value build_setup_json(const AssistantConfig& c, bool announcement = false, bool manual_activity = false) const;
     static WakeWordSettings to_ww_settings(const AssistantConfig& c, int mic_sensitivity, bool stock_active);
     bool is_stock_wake_active(const AssistantConfig& c) const;

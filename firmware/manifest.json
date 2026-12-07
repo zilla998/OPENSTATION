@@ -3,13 +3,13 @@
   "device": "yandexstation_2",
   "version": "1.6.69",
   "autonomous": true,
-  "changelog": "GPT‑Live через локальный мост ChatGPT Plus. Исправлен возврат в режим ожидания после остановки голосового диалога.",
-  "buildTimeUtc": "2026-12-07T08:11:46Z",
+  "changelog": "GPT‑Live использует сохранённый характер и инструкции и поддерживает голосовое управление громкостью, музыкой, таймерами, подсветкой, ТВ и другими функциями станции.",
+  "buildTimeUtc": "2026-12-07T08:26:08Z",
   "files": {
     "daemon": {
       "fileName": "openstationd",
-      "size": 4918360,
-      "sha256": "8f62a76f8a27c74f2c2824fad616e3ae4fc9699fed2a5becb3b08ddc7c5cbb32"
+      "size": 4939312,
+      "sha256": "f3a0071cae1ed806f429d870c2ae7374103f46e24b3f7c2129f0a801ce12657d"
     },
     "bootlogod": {
       "fileName": "bootlogod",

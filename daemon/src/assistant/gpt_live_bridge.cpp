@@ -48,9 +48,8 @@ bool valid_gpt_live_bridge_token(const std::string& token) {
         token.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") == std::string::npos;
 }
 
-} // namespace
-
-bool connect_gpt_live_bridge(TlsWsClient& ws, const AssistantConfig& config, std::string& error) {
+bool open_bridge_socket(TlsWsClient& ws, const AssistantConfig& config,
+                        const char* path, std::string& error) {
     BridgeAddress address;
     if (!parse_bridge_url(config.gpt_live_bridge_url, address) ||
         !valid_gpt_live_bridge_token(config.gpt_live_bridge_token)) {
@@ -58,26 +57,65 @@ bool connect_gpt_live_bridge(TlsWsClient& ws, const AssistantConfig& config, std
         return false;
     }
     std::string transport_error;
-    if (!ws.connect(address.host, address.port, "/v1/realtime", "/data/local/openstation/cacert.pem",
+    if (!ws.connect(address.host, address.port, path, "/data/local/openstation/cacert.pem",
                     transport_error, 4000, "", false, config.gpt_live_bridge_token, address.tls)) {
         error = transport_error.find(" 401 ") != std::string::npos || transport_error.find(" 403 ") != std::string::npos
                 ? "Мост GPT‑Live отклонил токен станции" : "Не удалось подключиться к мосту GPT‑Live";
         return false;
     }
+    return true;
+}
+
+} // namespace
+
+bool register_gpt_live_tools(TlsWsClient& ws, const AssistantConfig& config,
+                             const std::string& instructions, Value schemas,
+                             std::string& generation) {
+    std::string error;
+    if (!open_bridge_socket(ws, config, "/v1/openstation/tools", error)) return false;
+    auto registration = Value::make_obj();
+    registration["type"] = Value::make_str("register");
+    registration["protocol_version"] = Value::make_int(1);
+    registration["authority_id"] = Value::make_str("openstation");
+    registration["language"] = Value::make_str("ru-RU");
+    registration["instructions"] = Value::make_str(instructions);
+    registration["tools"] = std::move(schemas);
+    if (!ws.send_text(registration.dump(-1))) return false;
+    auto deadline = Clock::now() + std::chrono::seconds(3);
+    while (Clock::now() < deadline) {
+        WsFrame frame;
+        const auto status = ws.recv_frame(frame, 250, error);
+        if (status == WsRecvStatus::Timeout) continue;
+        if (status != WsRecvStatus::Frame) return false;
+        if (frame.opcode == 0x09) { ws.send_pong(frame.payload); continue; }
+        Value reply;
+        if (frame.opcode != 0x01 || !json::Parser::parse(frame.payload, reply)) return false;
+        if (reply["type"].as_str() != "registered" || reply["protocol_version"].as_int() != 1) return false;
+        generation = reply["generation"].as_str();
+        return !generation.empty();
+    }
+    return false;
+}
+
+bool connect_gpt_live_bridge(TlsWsClient& ws, const AssistantConfig& config, std::string& error,
+                             std::string prompt, bool managed) {
+    if (!open_bridge_socket(ws, config, "/v1/realtime", error)) return false;
     Value start = Value::make_obj();
     start["type"] = Value::make_str("start");
     start["protocol_version"] = Value::make_num(2);
     start["audio_transport"] = Value::make_str("binary");
-    start["conversation_mode"] = Value::make_str("native");
+    if (!managed) start["conversation_mode"] = Value::make_str("native");
     start["input_sample_rate"] = Value::make_num(16000);
     start["input_channels"] = Value::make_num(1);
-    start["prompt"] = Value::make_str("Ты голосовой ассистент «" + config.name + "». Отвечай по-русски естественно и кратко.");
+    if (prompt.empty()) prompt = "Ты голосовой ассистент «" + config.name + "». Отвечай по-русски естественно и кратко.";
+    utf8_truncate(prompt, 4096);
+    start["prompt"] = Value::make_str(std::move(prompt));
     if (ws.send_text(start.dump(-1))) return true;
     error = "Не удалось начать голосовую сессию GPT‑Live";
     return false;
 }
 
-bool gpt_live_bridge_ready(const Value& reply) {
+bool gpt_live_bridge_ready(const Value& reply, bool managed) {
     const auto text_is = [&reply](const char* key, const char* expected) {
         const auto* value = reply.get(key);
         return value && value->as_str() == expected;
@@ -87,7 +125,8 @@ bool gpt_live_bridge_ready(const Value& reply) {
         return value && value->as_int() == expected;
     };
     return text_is("type", "started") && number_is("protocol_version", 2) &&
-        text_is("conversation_mode", "native") && text_is("audio_transport", "binary") &&
+        (managed ? !reply.get("conversation_mode") : text_is("conversation_mode", "native")) &&
+        text_is("audio_transport", "binary") &&
         number_is("output_sample_rate", 24000) && number_is("output_channels", 1);
 }
 

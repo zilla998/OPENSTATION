@@ -57,6 +57,7 @@ if(ANDROID)
         src/assistant/assistant_manager.cpp
         src/assistant/gpt_live_bridge.cpp
         src/assistant/gpt_live_session.cpp
+        src/assistant/gpt_live_tools.cpp
         src/wyoming/wyoming_server.cpp
         src/net/adb_manager.cpp
         src/net/mdns_responder.cpp
@@ -186,6 +187,11 @@ if(OPENSTATION_BUILD_TESTS)
     foreach(t IN LISTS OPENSTATION_HEADER_ONLY_TESTS)
         openstation_add_test(${t} tests/${t}.cpp)
     endforeach()
+
+    openstation_add_test(gpt_live_tools_test
+        tests/gpt_live_tools_test.cpp
+        src/assistant/gpt_live_tools.cpp
+    )
 
     openstation_add_test(assistant_personality_config_test
         tests/assistant_personality_config_test.cpp
