@@ -44,9 +44,12 @@ public:
                  std::string& err_out,
                  int timeout_ms = 8000,
                  const std::string& connect_host_override = "",
-                 bool tls_probe_only = false);
+                 bool tls_probe_only = false,
+                 const std::string& bearer_token = "",
+                 bool use_tls = true);
 
     bool send_text(const std::string& text);
+    bool send_binary(const uint8_t* data, size_t len);
     bool send_pong(const std::string& payload);
     void send_close(uint16_t code = 1000);
 
@@ -57,8 +60,10 @@ public:
     bool is_connected() const { return connected_.load(); }
 
 private:
-    bool tls_write_all(const uint8_t* data, size_t len, int timeout_ms = 5000);
-    int tls_read_some(uint8_t* dst, size_t cap, int timeout_ms, int& out_err);
+    bool start_tls(const std::string& host, const std::string& ca_pem_path,
+                   int fd, int timeout_ms, std::string& err_out);
+    bool write_all(const uint8_t* data, size_t len, int timeout_ms = 5000);
+    int read_some(uint8_t* dst, size_t cap, int timeout_ms, int& out_err);
     bool send_ws_frame(uint8_t opcode, const uint8_t* data, size_t len);
     bool try_pop_ws_frame(bool& complete_msg, WsFrame& out, bool& protocol_err);
     void cleanup_tls();
@@ -80,6 +85,7 @@ private:
     mbedtls_ctr_drbg_context ctr_drbg_{};
     mbedtls_entropy_context entropy_{};
     bool tls_inited_ = false;
+    bool use_tls_ = true;
 
     std::vector<uint8_t> rx_buf_;
     uint8_t frag_opcode_ = 0;

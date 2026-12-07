@@ -87,7 +87,7 @@ bool stock_phrase_available(const AssistantConfig& c) {
 }
 
 bool use_stock_wake_config(const AssistantConfig& c) {
-    return c.enabled && c.mode == "gemini" && c.wake_word_enabled &&
+    return c.uses_live_assistant() && c.wake_word_enabled &&
            is_alisa_name(c.name) && stock_phrase_available(c);
 }
 
@@ -266,7 +266,7 @@ WakeWordSettings AssistantManager::to_ww_settings(const AssistantConfig& c,
                                                   int mic_sensitivity,
                                                   bool stock_active) {
     WakeWordSettings ww;
-    const bool voice_enabled = c.enabled && c.mode == "gemini";
+    const bool voice_enabled = c.uses_live_assistant();
     ww.kws_enabled = voice_enabled && c.wake_word_enabled && !stock_active;
     ww.quick_commands = voice_enabled && c.quick_commands;
     ww.enabled = ww.kws_enabled || ww.quick_commands;
@@ -310,7 +310,7 @@ bool AssistantManager::start(const AssistantConfig& cfg, AssistantCallbacks cb) 
             std::lock_guard<std::mutex> lk(cfg_mu_);
             c = cfg_;
         }
-        if (!c.enabled || c.mode != "gemini" || !c.wake_word_enabled) return;
+        if (!c.uses_live_assistant() || !c.wake_word_enabled) return;
 
         const auto st = state_.load();
         const bool reply_active = (st == AssistantState::Speaking || st == AssistantState::Thinking);
@@ -330,7 +330,7 @@ bool AssistantManager::start(const AssistantConfig& cfg, AssistantCallbacks cb) 
         quick_pcm_cv_.notify_one();
     });
 
-    if (cfg.enabled && cfg.mode == "gemini" && cfg.quick_commands) start_quick_command_worker();
+    if (cfg.uses_live_assistant() && cfg.quick_commands) start_quick_command_worker();
     LOGI("Assistant", "Manager started (mode=%s, model=%s, wake=%s, hasKey=%s)",
          cfg.mode.c_str(),
          cfg.gemini_model.c_str(),
@@ -402,7 +402,7 @@ void AssistantManager::start_quick_command_worker() {
             if (command.command == QuickCommand::None) continue;
             {
                 std::lock_guard<std::mutex> lock(cfg_mu_);
-                if (!cfg_.enabled || !cfg_.quick_commands || cfg_.mode != "gemini") continue;
+                if (!cfg_.uses_live_assistant() || !cfg_.quick_commands) continue;
             }
             if (!running_ || mic_muted_ || is_active()) continue;
             cb_.quick_command(command);
@@ -422,7 +422,9 @@ void AssistantManager::update_config(const AssistantConfig& cfg) {
         if (cfg.google_search != cfg_.google_search || cfg.gemini_api_key != cfg_.gemini_api_key || !cfg.google_search) {
             search_quota_unsupported_.store(false);
         }
-        if (!cfg.enabled || cfg.mode != "gemini") {
+        if (!cfg.uses_live_assistant() || cfg.mode != cfg_.mode ||
+            (cfg.mode == "gpt_live" && (cfg.gpt_live_bridge_url != cfg_.gpt_live_bridge_url ||
+                                        cfg.gpt_live_bridge_token != cfg_.gpt_live_bridge_token))) {
             stop_cur = true;
         }
         const bool prev_stock = use_stock_wake_config(cfg_);
@@ -444,7 +446,7 @@ void AssistantManager::update_config(const AssistantConfig& cfg) {
     } else {
         wake_word_.update_settings(ww);
     }
-    if (cfg.enabled && cfg.mode == "gemini" && cfg.quick_commands) start_quick_command_worker();
+    if (cfg.uses_live_assistant() && cfg.quick_commands) start_quick_command_worker();
     if (stop_cur) {
         stop_session("mode_changed");
     }
@@ -495,7 +497,7 @@ void AssistantManager::feed_audio_16k(const int16_t* samples, size_t count, floa
         c = cfg_;
         sens = mic_sensitivity_;
     }
-    if (!c.enabled || c.mode != "gemini") {
+    if (!c.uses_live_assistant()) {
         return;
     }
 
@@ -626,6 +628,7 @@ void AssistantManager::feed_audio_16k(const int16_t* samples, size_t count, floa
             std::lock_guard<std::mutex> lk(tx_mu_);
             tx_pcm_.clear();
         }
+        if (c.mode == "gpt_live") gpt_live_interrupt_.store(true);
         set_state(AssistantState::Listening);
     }
 
@@ -750,12 +753,12 @@ bool AssistantManager::send_text_prompt(const std::string& text) {
         std::lock_guard<std::mutex> lk(cfg_mu_);
         c = cfg_;
     }
-    if (!c.enabled || c.mode != "gemini") {
+    if (!c.uses_live_assistant()) {
         set_error("Ассистент отключён в настройках", false);
         return false;
     }
-    if (c.gemini_api_key.empty()) {
-        set_error("Gemini API ключ не задан", true);
+    if (!c.has_live_credentials()) {
+        set_error(c.mode == "gpt_live" ? "Укажите адрес и токен моста GPT‑Live" : "Gemini API ключ не задан", true);
         return false;
     }
 
@@ -804,7 +807,7 @@ bool AssistantManager::start_session_internal(TriggerSource src,
         std::lock_guard<std::mutex> lk(cfg_mu_);
         c = cfg_;
     }
-    if (!c.enabled || c.mode != "gemini") {
+    if (!c.uses_live_assistant()) {
         set_error("Ассистент отключён или выбран режим Wyoming", false);
         return false;
     }
@@ -812,8 +815,9 @@ bool AssistantManager::start_session_internal(TriggerSource src,
         set_error("Микрофон выключен (MUTE)", true);
         return false;
     }
-    if (c.gemini_api_key.empty()) {
-        set_error("Не задан Gemini API ключ (настройте в Web UI -> Алиса)", !announcement);
+    if (!c.has_live_credentials()) {
+        set_error(c.mode == "gpt_live" ? "Укажите адрес и токен моста GPT‑Live" :
+                  "Не задан Gemini API ключ (настройте в Web UI -> Алиса)", !announcement);
         if (!announcement && cb_.show_screen_text) cb_.show_screen_text("НЕТ КЛЮЧА", 255, 80, 80, 2800);
         return false;
     }
@@ -844,6 +848,7 @@ bool AssistantManager::start_session_internal(TriggerSource src,
 
     wake_word_.set_paused(true);
     session_abort_.store(false);
+    gpt_live_interrupt_.store(false);
     uint64_t sid = session_seq_.fetch_add(1) + 1;
     sessions_count_.fetch_add(1);
 
@@ -900,7 +905,11 @@ bool AssistantManager::start_session_internal(TriggerSource src,
         emit_event("message", "user", initial_text);
     }
 
-    session_thread_ = std::thread(&AssistantManager::session_worker, this, sid, src, initial_text, c, announcement);
+    if (c.mode == "gpt_live") {
+        session_thread_ = std::thread(&AssistantManager::gpt_live_session_worker, this, src, c);
+    } else {
+        session_thread_ = std::thread(&AssistantManager::session_worker, this, sid, src, initial_text, c, announcement);
+    }
     return true;
 }
 
@@ -2638,14 +2647,15 @@ json::Value AssistantManager::get_status_json() {
 
     obj["enabled"] = Value::make_bool(c.enabled);
     obj["mode"] = Value::make_str(c.mode);
-    obj["quickCommandsReady"] = Value::make_bool(c.enabled && c.quick_commands && c.mode == "gemini" &&
+    obj["quickCommandsReady"] = Value::make_bool(c.uses_live_assistant() && c.quick_commands &&
         wake_word_.is_ready() && local_asr_ready_);
-    obj["model"] = Value::make_str(c.gemini_model.empty() ? "gemini-3.8-live" : c.gemini_model);
+    obj["model"] = Value::make_str(c.mode == "gpt_live" ? "GPT‑Live" :
+                                   c.gemini_model.empty() ? "gemini-3.8-live" : c.gemini_model);
     obj["voiceName"] = Value::make_str(c.voice_name);
     obj["proxyHost"] = Value::make_str(c.gemini_proxy_host);
     obj["proxyActive"] = Value::make_bool(use_proxy_host_.load() && !c.gemini_proxy_host.empty());
-    obj["hasApiKey"] = Value::make_bool(!c.gemini_api_key.empty());
-    obj["agentMode"] = Value::make_bool(c.agent_mode);
+    obj["hasApiKey"] = Value::make_bool(c.has_live_credentials());
+    obj["agentMode"] = Value::make_bool(c.mode == "gemini" && c.agent_mode);
 
     Value hist = Value::make_arr();
     {

@@ -103,6 +103,7 @@ private:
                         std::string initial_text,
                         AssistantConfig cfg_snap,
                         bool announcement);
+    void gpt_live_session_worker(TriggerSource src, AssistantConfig config);
     void abort_active_session_locked();
     void start_quick_command_worker();
 
@@ -129,6 +130,7 @@ private:
     std::vector<int16_t> quick_pending_pcm_;
 
     std::atomic<bool> running_{false};
+    std::atomic<bool> gpt_live_interrupt_{false};
     std::atomic<bool> mic_muted_{false};
     std::atomic<AssistantState> state_{AssistantState::Idle};
 

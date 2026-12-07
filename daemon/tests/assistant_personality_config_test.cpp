@@ -84,6 +84,28 @@ int main() {
         assert(mc.assistant.gemini_model == "gemini-2.0-flash-exp");
     }
 
+    {
+        DaemonConfig config;
+        config.assistant.gemini_api_key = "gemini-example";
+        json::Value patch = json::Value::make_obj();
+        patch["assistant"]["mode"] = json::Value::make_str("gpt_live");
+        patch["assistant"]["gptLiveBridgeUrl"] = json::Value::make_str("ws://192.168.1.10:8787");
+        patch["assistant"]["gptLiveBridgeToken"] = json::Value::make_str("device-example");
+        config.from_json(patch);
+        config.sanitize_and_validate();
+        assert(config.assistant.uses_live_assistant());
+        assert(config.assistant.has_live_credentials());
+        DaemonConfig restored;
+        restored.from_json(config.to_json());
+        assert(restored.assistant.mode == "gpt_live");
+        assert(restored.assistant.gpt_live_bridge_url == "ws://192.168.1.10:8787");
+        patch["assistant"]["mode"] = json::Value::make_str("gemini");
+        patch["assistant"]["gptLiveBridgeToken"] = json::Value::make_str("");
+        restored.from_json(patch);
+        assert(restored.assistant.gpt_live_bridge_token == "device-example");
+        assert(restored.assistant.gemini_api_key == "gemini-example");
+    }
+
     // All voices map deterministically to female vs male grammatical gender.
     for (const char* mv : {"Puck", "Charon", "Fenrir", "Orus"}) assert(is_male_voice_name(mv));
     for (const char* fv : {"Aoede", "Kore", "Leda", "Zephyr"}) assert(!is_male_voice_name(fv));

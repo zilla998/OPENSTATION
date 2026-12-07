@@ -103,9 +103,16 @@ struct InputConfig {
 
 struct AssistantConfig {
     bool enabled = true;
-    std::string mode = "gemini"; // gemini, wyoming, off
+    std::string mode = "gemini"; // gemini, gpt_live, wyoming, off
     std::string name = "\xD0\x90\xD0\xBB\xD0\xB8\xD1\x81\xD0\xB0"; // Алиса (dynamic custom wake & persona name)
     std::string wake_phrase = "alisa"; // alisa or yandex (stock Yandex spotter only)
+    std::string gpt_live_bridge_url;
+    std::string gpt_live_bridge_token;
+    bool uses_live_assistant() const { return enabled && (mode == "gemini" || mode == "gpt_live"); }
+    bool has_live_credentials() const {
+        return mode == "gpt_live" ? !gpt_live_bridge_url.empty() && !gpt_live_bridge_token.empty()
+                                  : !gemini_api_key.empty();
+    }
     std::string gemini_api_key;
     std::string gemini_model = "gemini-3.8-live";
     bool quick_commands = true;

@@ -3,14 +3,13 @@
   "device": "yandexstation_2",
   "version": "1.6.69",
   "autonomous": true,
-  "changelog": "Голосовой ввод на клавиатуре: кнопка 🎤 (а при открытой клавиатуре — и кнопка Алисы на пульте). Говорите — текст появляется в поле прямо во время речи и сам завершается после паузы. Распознавание русской речи идёт на самой станции, без интернета; музыка на время диктовки приглушается.",
-  "buildTimeUtc": "2026-12-07T02:13:46Z",
+  "changelog": "Добавлен экспериментальный режим GPT‑Live через локальный мост ChatGPT Plus. В веб-пульте можно переключаться между Gemini Live и GPT‑Live, сохранять адрес и токен моста и проверять соединение.",
+  "buildTimeUtc": "2026-12-07T07:55:36Z",
   "files": {
     "daemon": {
       "fileName": "openstationd",
-      "size": 4855296,
-      "sha256": "2bc0297a1a26ef7c9c02a16760dc72a3223a7a93754a3282cfa19867b3ad637b",
-      "url": "https://github.com/Olegu621/OPENSTATION/releases/download/v1.6.69/openstationd"
+      "size": 4918344,
+      "sha256": "b5841f58e519e9e1a354dbd8e38c1077a44be2ab485966fdc2918a6bf9762524"
     },
     "bootlogod": {
       "fileName": "bootlogod",

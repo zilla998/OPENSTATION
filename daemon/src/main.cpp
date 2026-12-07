@@ -2,6 +2,7 @@
 #include "assistant/assistant_manager.hpp"
 #include "assistant/dictation_manager.hpp"
 #include "assistant/focus_helper_dex.hpp"
+#include "assistant/gpt_live_bridge.hpp"
 #include "assistant/timer_manager.hpp"
 #include "assistant/tls_ws_client.hpp"
 #include "assistant/proxy_selector.hpp"
@@ -1434,7 +1435,7 @@ int main(int argc, char** argv) {
                     return;
                 }
             }
-            if (c.assistant.enabled && c.assistant.mode == "gemini") {
+            if (c.assistant.uses_live_assistant()) {
                 assistant.toggle_session();
             } else if (c.wyoming.enabled) {
                 if (wyoming.is_streaming()) wyoming.stop_session();
@@ -1600,7 +1601,7 @@ int main(int argc, char** argv) {
                     break;
                 }
                 if (c.input.remote_long == "push_to_talk" && !remote_voice_held.load()) {
-                    if (c.assistant.enabled && c.assistant.mode == "gemini" && remote_voice_available.load() &&
+                    if (c.assistant.uses_live_assistant() && remote_voice_available.load() &&
                         ensure_launcher_service_udp(8086) && assistant.begin_remote_turn()) {
                         json::Value cmd = json::Value::make_obj();
                         cmd["cmd"] = json::Value::make_str("remote_voice_start");
@@ -4391,7 +4392,7 @@ fi
                 std::lock_guard<std::mutex> lk(cfg_mu);
                 c_snap = cfg;
             }
-            if (c_snap.assistant.enabled && c_snap.assistant.mode == "gemini") {
+            if (c_snap.assistant.uses_live_assistant()) {
                 assistant.feed_audio_16k(pcm, count, rms, audio.processed_noise_level(), vqe_input);
             }
             if (c_snap.wyoming.enabled && (c_snap.assistant.mode == "wyoming" || !c_snap.assistant.enabled)) {
@@ -4776,6 +4777,8 @@ fi
             }
         }
         Value public_config = c.to_json();
+        public_config["assistant"]["gptLiveBridgeToken"] = Value::make_str("");
+        public_config["assistant"]["gptLiveBridgeTokenSet"] = Value::make_bool(!c.assistant.gpt_live_bridge_token.empty());
         public_config["assistant"]["geminiApiKey"] = Value::make_str("");
         public_config["assistant"]["geminiApiKeySet"] = Value::make_bool(!c.assistant.gemini_api_key.empty());
         public_config["mqtt"]["password"] = Value::make_str("");
@@ -5696,6 +5699,17 @@ fi
                 {
                     std::lock_guard<std::mutex> lk(cfg_mu);
                     c = cfg;
+                }
+                const auto* mode = v.get("mode");
+                // Older clients use this endpoint to test Gemini even when another mode is active.
+                if (mode && mode->as_str() == "gpt_live") {
+                    if (const auto* url = v.get("gptLiveBridgeUrl"); url && url->is_str()) {
+                        c.assistant.gpt_live_bridge_url = trim_ws_copy(url->as_str());
+                    }
+                    if (const auto* token = v.get("gptLiveBridgeToken"); token && token->is_str() && !token->as_str().empty()) {
+                        c.assistant.gpt_live_bridge_token = trim_ws_copy(token->as_str());
+                    }
+                    return HttpResponse::json(openstation::probe_gpt_live_bridge(c.assistant).dump(-1));
                 }
                 std::string key = c.assistant.gemini_api_key;
                 std::string model = c.assistant.gemini_model.empty() ? std::string("gemini-3.8-live") : c.assistant.gemini_model;

@@ -188,11 +188,18 @@ int connect_tcp_nonblock(const std::string& host,
         if (left_ms <= 0) break;
 
         std::string ip_str = sockaddr_to_str(p->ai_addr);
-        int fd = socket(p->ai_family, p->ai_socktype | SOCK_CLOEXEC, p->ai_protocol);
+        int socket_type = p->ai_socktype;
+#ifdef SOCK_CLOEXEC
+        socket_type |= SOCK_CLOEXEC;
+#endif
+        int fd = socket(p->ai_family, socket_type, p->ai_protocol);
         if (fd < 0) {
             last_err = errno;
             continue;
         }
+#ifndef SOCK_CLOEXEC
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
         set_nonblock(fd);
 
         int rc = ::connect(fd, p->ai_addr, p->ai_addrlen);
@@ -338,10 +345,17 @@ bool TlsWsClient::connect(const std::string& host,
                           std::string& err_out,
                           int timeout_ms,
                           const std::string& connect_host_override,
-                          bool tls_probe_only) {
+                          bool tls_probe_only,
+                          const std::string& bearer_token,
+                          bool use_tls) {
     close();
     std::lock_guard<std::mutex> lk(state_mu_);
     abort_req_.store(false);
+    use_tls_ = use_tls;
+    if (bearer_token.find_first_of("\r\n") != std::string::npos) {
+        err_out = "Invalid WebSocket authorization";
+        return false;
+    }
 
     if (!ensure_psa_initialized()) {
         err_out = "PSA crypto init failed";
@@ -349,7 +363,7 @@ bool TlsWsClient::connect(const std::string& host,
     }
 
     // Ensure valid RTC time for X.509 certificate verification
-    ensure_sntp_time(1800);
+    if (use_tls_) ensure_sntp_time(1800);
 
     const std::string& tcp_target = connect_host_override.empty() ? host : connect_host_override;
     std::string connected_ip;
@@ -371,7 +385,7 @@ bool TlsWsClient::connect(const std::string& host,
     mbedtls_entropy_init(&entropy_);
     tls_inited_ = true;
 
-    const char* pers = "openstation_gemini_live";
+    const char* pers = "openstation_websocket";
     int rc = mbedtls_ctr_drbg_seed(&ctr_drbg_, mbedtls_entropy_func, &entropy_,
                                    reinterpret_cast<const unsigned char*>(pers), strlen(pers));
     if (rc != 0) {
@@ -380,6 +394,119 @@ bool TlsWsClient::connect(const std::string& host,
         return false;
     }
 
+    if (use_tls_ && !start_tls(host, ca_pem_path, fd, timeout_ms, err_out)) {
+        return false;
+    }
+
+    if (tls_probe_only) {
+        cleanup_tls();
+        return true;
+    }
+
+    // Generate Sec-WebSocket-Key (16 random bytes base64-encoded)
+    uint8_t key_raw[16];
+    mbedtls_ctr_drbg_random(&ctr_drbg_, key_raw, sizeof(key_raw));
+    std::string ws_key = b64::encode(key_raw, sizeof(key_raw));
+
+    std::string req =
+        "GET " + path_with_query + " HTTP/1.1\r\n"
+        "Host: " + host + ":" + std::to_string(port) + "\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        "Sec-WebSocket-Key: " + ws_key + "\r\n"
+        "Sec-WebSocket-Version: 13\r\n"
+        "User-Agent: OpenStationMax/1.0\r\n" +
+        (bearer_token.empty() ? "" : "Authorization: Bearer " + bearer_token + "\r\n") + "\r\n";
+
+    if (!write_all(reinterpret_cast<const uint8_t*>(req.data()), req.size(), timeout_ms)) {
+        err_out = "Failed to send WebSocket upgrade request";
+        cleanup_tls();
+        return false;
+    }
+
+    // Read HTTP 101 Switching Protocols response headers
+    std::string hdrs;
+    hdrs.reserve(2048);
+    size_t hdr_end = std::string::npos;
+    auto ws_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (hdrs.size() < 16384 && !abort_req_.load()) {
+        int rem = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       ws_deadline - std::chrono::steady_clock::now())
+                                       .count());
+        if (rem <= 0) {
+            err_out = "WebSocket upgrade response timeout";
+            cleanup_tls();
+            return false;
+        }
+        uint8_t tmp[1024];
+        int rerr = 0;
+        int n = read_some(tmp, sizeof(tmp), rem, rerr);
+        if (n <= 0) {
+            err_out = "WebSocket upgrade connection closed (" + mbed_err_str(rerr) + ")";
+            cleanup_tls();
+            return false;
+        }
+        hdrs.append(reinterpret_cast<const char*>(tmp), static_cast<size_t>(n));
+        hdr_end = hdrs.find("\r\n\r\n");
+        if (hdr_end != std::string::npos) break;
+    }
+
+    if (hdr_end == std::string::npos) {
+        err_out = "Malformed HTTP upgrade response";
+        cleanup_tls();
+        return false;
+    }
+
+    std::string header_block = hdrs.substr(0, hdr_end);
+    if (hdr_end + 4 < hdrs.size()) {
+        const uint8_t* rest = reinterpret_cast<const uint8_t*>(hdrs.data() + hdr_end + 4);
+        rx_buf_.assign(rest, rest + (hdrs.size() - hdr_end - 4));
+    }
+
+    size_t first_nl = header_block.find("\r\n");
+    std::string status_line = (first_nl == std::string::npos) ? header_block : header_block.substr(0, first_nl);
+    if (status_line.find(" 101 ") == std::string::npos) {
+        std::string extra = hdrs.substr(hdr_end + 4, std::min<size_t>(256, hdrs.size() - hdr_end - 4));
+        err_out = "HTTP upgrade rejected: " + status_line + (extra.empty() ? "" : (" | " + extra));
+        cleanup_tls();
+        return false;
+    }
+
+    // Verify Sec-WebSocket-Accept
+    static const char* kWsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    std::string accept_src = ws_key + kWsGuid;
+    uint8_t sha1_out[20];
+    mbedtls_sha1(reinterpret_cast<const unsigned char*>(accept_src.data()), accept_src.size(), sha1_out);
+    std::string expected_accept = b64::encode(sha1_out, sizeof(sha1_out));
+
+    std::string actual_accept;
+    std::string lower_blk = to_lower_ascii(header_block);
+    size_t ak_pos = lower_blk.find("sec-websocket-accept:");
+    if (ak_pos != std::string::npos) {
+        size_t val_start = ak_pos + strlen("sec-websocket-accept:");
+        size_t val_end = header_block.find("\r\n", val_start);
+        if (val_end == std::string::npos) val_end = header_block.size();
+        actual_accept = header_block.substr(val_start, val_end - val_start);
+        while (!actual_accept.empty() && (actual_accept.front() == ' ' || actual_accept.front() == '\t')) {
+            actual_accept.erase(actual_accept.begin());
+        }
+        while (!actual_accept.empty() && (actual_accept.back() == ' ' || actual_accept.back() == '\t')) {
+            actual_accept.pop_back();
+        }
+    }
+    if (actual_accept != expected_accept) {
+        err_out = "Invalid Sec-WebSocket-Accept header";
+        cleanup_tls();
+        return false;
+    }
+
+    connected_.store(true);
+    LOGI("TlsWs", "Connected %s://%s:%d", use_tls_ ? "wss" : "ws", host.c_str(), port);
+    return true;
+}
+
+bool TlsWsClient::start_tls(const std::string& host, const std::string& ca_pem_path,
+                           int fd, int timeout_ms, std::string& err_out) {
     // Load CA bundle from disk if available, plus built-in fallback Google/DigiCert/ISRG roots
     int loaded_certs = 0;
     if (!ca_pem_path.empty() && access(ca_pem_path.c_str(), R_OK) == 0) {
@@ -405,7 +532,7 @@ bool TlsWsClient::connect(const std::string& host,
         return false;
     }
 
-    rc = mbedtls_ssl_config_defaults(&conf_,
+    int rc = mbedtls_ssl_config_defaults(&conf_,
                                      MBEDTLS_SSL_IS_CLIENT,
                                      MBEDTLS_SSL_TRANSPORT_STREAM,
                                      MBEDTLS_SSL_PRESET_DEFAULT);
@@ -483,117 +610,15 @@ bool TlsWsClient::connect(const std::string& host,
         return false;
     }
 
-    if (tls_probe_only) {
-        cleanup_tls();
-        return true;
-    }
-
-    // Generate Sec-WebSocket-Key (16 random bytes base64-encoded)
-    uint8_t key_raw[16];
-    mbedtls_ctr_drbg_random(&ctr_drbg_, key_raw, sizeof(key_raw));
-    std::string ws_key = b64::encode(key_raw, sizeof(key_raw));
-
-    std::string req =
-        "GET " + path_with_query + " HTTP/1.1\r\n"
-        "Host: " + host + ":" + std::to_string(port) + "\r\n"
-        "Upgrade: websocket\r\n"
-        "Connection: Upgrade\r\n"
-        "Sec-WebSocket-Key: " + ws_key + "\r\n"
-        "Sec-WebSocket-Version: 13\r\n"
-        "User-Agent: OpenStationMax/1.0\r\n\r\n";
-
-    if (!tls_write_all(reinterpret_cast<const uint8_t*>(req.data()), req.size(), timeout_ms)) {
-        err_out = "Failed to send WebSocket upgrade request";
-        cleanup_tls();
-        return false;
-    }
-
-    // Read HTTP 101 Switching Protocols response headers
-    std::string hdrs;
-    hdrs.reserve(2048);
-    size_t hdr_end = std::string::npos;
-    auto ws_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    while (hdrs.size() < 16384 && !abort_req_.load()) {
-        int rem = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                       ws_deadline - std::chrono::steady_clock::now())
-                                       .count());
-        if (rem <= 0) {
-            err_out = "WebSocket upgrade response timeout";
-            cleanup_tls();
-            return false;
-        }
-        uint8_t tmp[1024];
-        int rerr = 0;
-        int n = tls_read_some(tmp, sizeof(tmp), rem, rerr);
-        if (n <= 0) {
-            err_out = "WebSocket upgrade connection closed (" + mbed_err_str(rerr) + ")";
-            cleanup_tls();
-            return false;
-        }
-        hdrs.append(reinterpret_cast<const char*>(tmp), static_cast<size_t>(n));
-        hdr_end = hdrs.find("\r\n\r\n");
-        if (hdr_end != std::string::npos) break;
-    }
-
-    if (hdr_end == std::string::npos) {
-        err_out = "Malformed HTTP upgrade response";
-        cleanup_tls();
-        return false;
-    }
-
-    std::string header_block = hdrs.substr(0, hdr_end);
-    if (hdr_end + 4 < hdrs.size()) {
-        const uint8_t* rest = reinterpret_cast<const uint8_t*>(hdrs.data() + hdr_end + 4);
-        rx_buf_.assign(rest, rest + (hdrs.size() - hdr_end - 4));
-    }
-
-    size_t first_nl = header_block.find("\r\n");
-    std::string status_line = (first_nl == std::string::npos) ? header_block : header_block.substr(0, first_nl);
-    if (status_line.find(" 101 ") == std::string::npos) {
-        std::string extra = hdrs.substr(hdr_end + 4, std::min<size_t>(256, hdrs.size() - hdr_end - 4));
-        err_out = "HTTP upgrade rejected: " + status_line + (extra.empty() ? "" : (" | " + extra));
-        cleanup_tls();
-        return false;
-    }
-
-    // Verify Sec-WebSocket-Accept
-    static const char* kWsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    std::string accept_src = ws_key + kWsGuid;
-    uint8_t sha1_out[20];
-    mbedtls_sha1(reinterpret_cast<const unsigned char*>(accept_src.data()), accept_src.size(), sha1_out);
-    std::string expected_accept = b64::encode(sha1_out, sizeof(sha1_out));
-
-    std::string actual_accept;
-    std::string lower_blk = to_lower_ascii(header_block);
-    size_t ak_pos = lower_blk.find("sec-websocket-accept:");
-    if (ak_pos != std::string::npos) {
-        size_t val_start = ak_pos + strlen("sec-websocket-accept:");
-        size_t val_end = header_block.find("\r\n", val_start);
-        if (val_end == std::string::npos) val_end = header_block.size();
-        actual_accept = header_block.substr(val_start, val_end - val_start);
-        while (!actual_accept.empty() && (actual_accept.front() == ' ' || actual_accept.front() == '\t')) {
-            actual_accept.erase(actual_accept.begin());
-        }
-        while (!actual_accept.empty() && (actual_accept.back() == ' ' || actual_accept.back() == '\t')) {
-            actual_accept.pop_back();
-        }
-    }
-    if (actual_accept != expected_accept) {
-        err_out = "Invalid Sec-WebSocket-Accept header";
-        cleanup_tls();
-        return false;
-    }
-
-    connected_.store(true);
-    LOGI("TlsWs", "Connected wss://%s:%d (%s)", host.c_str(), port, mbedtls_ssl_get_version(&ssl_));
     return true;
 }
 
-bool TlsWsClient::tls_write_all(const uint8_t* data, size_t len, int timeout_ms) {
+bool TlsWsClient::write_all(const uint8_t* data, size_t len, int timeout_ms) {
     size_t off = 0;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (off < len && !abort_req_.load()) {
-        int rc = mbedtls_ssl_write(&ssl_, data + off, len - off);
+        int rc = use_tls_ ? mbedtls_ssl_write(&ssl_, data + off, len - off)
+                          : bio_send(this, data + off, len - off);
         if (rc > 0) {
             off += static_cast<size_t>(rc);
             continue;
@@ -623,13 +648,13 @@ bool TlsWsClient::tls_write_all(const uint8_t* data, size_t len, int timeout_ms)
     return off == len;
 }
 
-int TlsWsClient::tls_read_some(uint8_t* dst, size_t cap, int timeout_ms, int& out_err) {
+int TlsWsClient::read_some(uint8_t* dst, size_t cap, int timeout_ms, int& out_err) {
     out_err = 0;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(0, timeout_ms));
     short wait_ev = POLLIN;
     while (!abort_req_.load()) {
         // Check if MbedTLS already has decrypted application bytes ready without touching the socket
-        if (wait_ev != POLLIN || mbedtls_ssl_get_bytes_avail(&ssl_) == 0) {
+        if (!use_tls_ || wait_ev != POLLIN || mbedtls_ssl_get_bytes_avail(&ssl_) == 0) {
             int fd = sock_fd_.load();
             if (fd < 0) {
                 out_err = MBEDTLS_ERR_NET_RECV_FAILED;
@@ -650,7 +675,7 @@ int TlsWsClient::tls_read_some(uint8_t* dst, size_t cap, int timeout_ms, int& ou
             }
         }
 
-        int rc = mbedtls_ssl_read(&ssl_, dst, cap);
+        int rc = use_tls_ ? mbedtls_ssl_read(&ssl_, dst, cap) : bio_recv(this, dst, cap);
         if (rc > 0) {
             return rc;
         }
@@ -698,7 +723,7 @@ bool TlsWsClient::send_ws_frame(uint8_t opcode, const uint8_t* data, size_t len)
     for (size_t i = 0; i < len; ++i) {
         pkt.push_back(static_cast<uint8_t>(data[i] ^ mask[i & 3]));
     }
-    bool ok = tls_write_all(pkt.data(), pkt.size(), 5000);
+    bool ok = write_all(pkt.data(), pkt.size(), 5000);
     if (!ok) {
         connected_.store(false);
     }
@@ -707,6 +732,10 @@ bool TlsWsClient::send_ws_frame(uint8_t opcode, const uint8_t* data, size_t len)
 
 bool TlsWsClient::send_text(const std::string& text) {
     return send_ws_frame(0x01, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+}
+
+bool TlsWsClient::send_binary(const uint8_t* data, size_t len) {
+    return send_ws_frame(0x02, data, len);
 }
 
 bool TlsWsClient::send_pong(const std::string& payload) {
@@ -863,7 +892,7 @@ WsRecvStatus TlsWsClient::recv_frame(WsFrame& out, int timeout_ms, std::string& 
 
         uint8_t buf[16384];
         int rerr = 0;
-        int n = tls_read_some(buf, sizeof(buf), rem, rerr);
+        int n = read_some(buf, sizeof(buf), rem, rerr);
         if (n > 0) {
             rx_buf_.insert(rx_buf_.end(), buf, buf + n);
             continue;

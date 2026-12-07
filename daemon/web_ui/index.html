@@ -570,7 +570,7 @@
               </div>
             </div>
 
-            <div class="form-row toggle-row" style="margin-top:12px; padding:10px 12px; border-radius:12px; background:rgba(86,216,255,0.07); border:1px solid rgba(110,218,255,0.20);">
+            <div class="form-row toggle-row" id="astAgentSettings" style="margin-top:12px; padding:10px 12px; border-radius:12px; background:rgba(86,216,255,0.07); border:1px solid rgba(110,218,255,0.20);">
               <div>
                 <label for="astAgentMode" style="font-weight:600; color:#f1f5f9;">Режим Агента (ADB и система)</label>
                 <div class="hint" style="margin-top:2px;">Алиса получает полный доступ к ADB / root-командам для автоматизации любых действий на станции и рисует задачи на экранчике.</div>
@@ -585,7 +585,7 @@
             <div class="hint" id="aliceTestResult" style="margin-top:6px;"></div>
 
             <details class="adv-details">
-              <summary>Инженерные параметры Gemini Live</summary>
+              <summary>Параметры голосового ассистента</summary>
               <div class="adv-details-body">
                 <div class="form-row toggle-row">
                   <label>Включить Алису</label>
@@ -642,6 +642,7 @@
                     <label>Режим ассистента</label>
                     <select id="astMode">
                       <option value="gemini">Алиса (Gemini Live)</option>
+                      <option value="gpt_live">GPT‑Live (ChatGPT Plus)</option>
                       <option value="wyoming">Home Assistant (Wyoming)</option>
                       <option value="off">Выкл</option>
                     </select>
@@ -650,6 +651,19 @@
                     <label>Модель Gemini Live (фиксирована)</label>
                     <input type="text" id="astModel" value="gemini-3.8-live" readonly disabled />
                     <div class="hint">Зафиксирована для стабильной работы голосовой сессии.</div>
+                  </div>
+                </div>
+
+                <div id="astGptLiveSettings" hidden>
+                  <div class="form-row">
+                    <label for="astGptLiveBridgeUrl">Адрес моста GPT‑Live</label>
+                    <input type="text" id="astGptLiveBridgeUrl" placeholder="ws://192.168.1.10:8787" autocomplete="off" />
+                    <div class="hint">Адрес сервиса на Mac или другом компьютере в домашней сети.</div>
+                  </div>
+                  <div class="form-row">
+                    <label for="astGptLiveBridgeToken">Токен станции</label>
+                    <input type="password" id="astGptLiveBridgeToken" autocomplete="off" />
+                    <div class="hint">Токен HA_CODEX_REALTIME_DEVICE_TOKEN из настроек моста.</div>
                   </div>
                 </div>
 

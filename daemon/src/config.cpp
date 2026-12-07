@@ -240,7 +240,7 @@ void DaemonConfig::sanitize_and_validate() {
     norm_action(input.remote_back_long, "stop_alarm", true, false);
     norm_action(input.remote_play_double, "next", true, false);
 
-    if (!is_one_of(assistant.mode, {"gemini", "wyoming", "off"})) {
+    if (!is_one_of(assistant.mode, {"gemini", "gpt_live", "wyoming", "off"})) {
         assistant.mode = "gemini";
     }
     {
@@ -253,6 +253,8 @@ void DaemonConfig::sanitize_and_validate() {
     if (!is_one_of(assistant.wake_phrase, {"alisa", "yandex"})) {
         assistant.wake_phrase = "alisa";
     }
+    if (assistant.gpt_live_bridge_url.size() > 270) assistant.gpt_live_bridge_url.clear();
+    if (assistant.gpt_live_bridge_token.size() > 256) assistant.gpt_live_bridge_token.clear();
     if (assistant.gemini_api_key.size() > 256) assistant.gemini_api_key.resize(256);
     while (!assistant.gemini_api_key.empty() &&
            (assistant.gemini_api_key.back() == '\n' || assistant.gemini_api_key.back() == '\r' || assistant.gemini_api_key.back() == ' ')) {
@@ -464,6 +466,8 @@ json::Value DaemonConfig::to_json() const {
     ast["mode"] = Value::make_str(assistant.mode);
     ast["name"] = Value::make_str(assistant.name);
     ast["wakePhrase"] = Value::make_str(assistant.wake_phrase);
+    ast["gptLiveBridgeUrl"] = Value::make_str(assistant.gpt_live_bridge_url);
+    ast["gptLiveBridgeToken"] = Value::make_str(assistant.gpt_live_bridge_token);
     ast["geminiApiKey"] = Value::make_str(assistant.gemini_api_key);
     ast["geminiModel"] = Value::make_str(assistant.gemini_model);
     ast["quickCommands"] = Value::make_bool(assistant.quick_commands);
@@ -676,6 +680,8 @@ void DaemonConfig::from_json(const json::Value& v) {
         if (auto* x = ast->get("name"); x && x->is_str()) assistant.name = x->as_str();
         if (auto* x = ast->get("wakePhrase"); x && x->is_str()) assistant.wake_phrase = x->as_str();
         // Empty = preserve stored secret because status JSON masks secrets.
+        if (auto* x = ast->get("gptLiveBridgeUrl"); x && x->is_str()) assistant.gpt_live_bridge_url = x->as_str();
+        if (auto* x = ast->get("gptLiveBridgeToken"); x && x->is_str() && !x->as_str().empty()) assistant.gpt_live_bridge_token = x->as_str();
         if (auto* x = ast->get("geminiApiKey"); x && x->is_str() && !x->as_str().empty()) assistant.gemini_api_key = x->as_str();
         if (auto* x = ast->get("geminiModel"); x && x->is_str() && !x->as_str().empty()) assistant.gemini_model = x->as_str();
         if (auto* x = ast->get("geminiProxyHost"); x && x->is_str()) assistant.gemini_proxy_host = x->as_str();

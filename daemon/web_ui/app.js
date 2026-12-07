@@ -283,6 +283,9 @@
       const newGeminiKey = $("astApiKey")?.value.trim() || "";
       if (newGeminiKey) ast.geminiApiKey = newGeminiKey;
       if ($("astMode")) ast.mode = $("astMode").value;
+      if ($("astGptLiveBridgeUrl")) ast.gptLiveBridgeUrl = $("astGptLiveBridgeUrl").value.trim();
+      const bridgeToken = $("astGptLiveBridgeToken")?.value.trim();
+      if (bridgeToken) ast.gptLiveBridgeToken = bridgeToken;
       if ($("astQuickCommands")) ast.quickCommands = $("astQuickCommands").checked;
       ast.geminiModel = ($("astModel")?.value.trim()) || state?.config?.assistant?.geminiModel || "gemini-3.8-live";
       if ($("astProxyHost")) ast.geminiProxyHost = $("astProxyHost").value.trim();
@@ -837,6 +840,9 @@
       } else if (cfgAst && !cfgAst.geminiApiKeySet && !cfgAst.geminiApiKey && cfgAst.mode === "gemini") {
         ban.textContent = "Укажите Gemini API Key справа и нажмите «Применить и сохранить»";
         ban.className = "status-banner warn";
+      } else if (cfgAst?.mode === "gpt_live" && (!cfgAst.gptLiveBridgeUrl || !cfgAst.gptLiveBridgeTokenSet)) {
+        ban.textContent = "Укажите адрес и токен моста GPT‑Live и сохраните настройки";
+        ban.className = "status-banner warn";
       } else if (ast?.active) {
         ban.textContent = `${cleanName}: ${stRu}`;
         ban.className = "status-banner live";
@@ -1193,6 +1199,12 @@
           $("astName").value = cfg.assistant.name || "Алиса";
         }
         if ($("astMode")) $("astMode").value = cfg.assistant.mode || "gemini";
+        if ($("astGptLiveBridgeUrl")) $("astGptLiveBridgeUrl").value = cfg.assistant.gptLiveBridgeUrl || "";
+        if ($("astGptLiveBridgeToken")) {
+          $("astGptLiveBridgeToken").value = "";
+          $("astGptLiveBridgeToken").placeholder = cfg.assistant.gptLiveBridgeTokenSet ? "Токен сохранён" : "Вставьте токен станции";
+        }
+        syncGptLiveSettings();
         if ($("astQuickCommands")) $("astQuickCommands").checked = cfg.assistant.quickCommands !== false;
         if ($("astApiKey")) {
           $("astApiKey").value = "";
@@ -1638,6 +1650,7 @@
     "remoteLeftLong", "remoteRightLong", "remoteBackLong", "remotePlayDouble",
     "rotaryInvert", "rotaryStep", "locCity",
     "wyoEn", "wyoAlways", "astEnabled", "astMode", "astVoice", "astModel",
+    "astGptLiveBridgeUrl", "astGptLiveBridgeToken",
     "astPrompt", "astWakeEn", "astChime", "astQuickCommands", "astSearch", "astEchoGuard", "astFreeBargeIn", "astQuietWhisper",
     "astFollowUp", "astMaxSess", "otaAutoCheck", "otaSyncBootanim", "otaRepo", "otaBranch"
   ].forEach((id) => {
@@ -3198,8 +3211,37 @@
     }
   }
 
+  function syncGptLiveSettings() {
+    const settings = $("astGptLiveSettings");
+    const gptLive = $("astMode")?.value === "gpt_live";
+    if (settings) settings.hidden = !gptLive;
+    const agentSettings = $("astAgentSettings");
+    if (agentSettings) agentSettings.style.display = gptLive ? "none" : "";
+  }
+  $("astMode")?.addEventListener("change", syncGptLiveSettings);
+
+  async function testGptLiveBridge() {
+    const result = $("aliceTestResult");
+    setSpriteText(result, "hourglass", "Проверка голосовой сессии GPT‑Live…");
+    try {
+      const reply = await api("/api/assistant/test", "POST", {
+        mode: "gpt_live",
+        gptLiveBridgeUrl: $("astGptLiveBridgeUrl")?.value.trim() || "",
+        gptLiveBridgeToken: $("astGptLiveBridgeToken")?.value.trim() || ""
+      });
+      setSpriteText(result, reply.ok ? "check" : "cross",
+        reply.ok ? `GPT‑Live подключён (${reply.latencyMs} мс)` : reply.error || "Мост недоступен");
+    } catch (error) {
+      setSpriteText(result, "cross", error.message);
+    }
+  }
+
   if ($("btnTestAlice")) {
     $("btnTestAlice").addEventListener("click", () => {
+      if ($("astMode")?.value === "gpt_live") {
+        void testGptLiveBridge();
+        return;
+      }
       runGeminiLiveTest($("astApiKey")?.value.trim(), "gemini-3.8-live", $("astProxyHost")?.value.trim(), $("aliceTestResult"));
     });
   }
