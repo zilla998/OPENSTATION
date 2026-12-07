@@ -201,7 +201,13 @@ void AssistantManager::gpt_live_session_worker(TriggerSource src, AssistantConfi
     wake_suppress_until_ms_.store(std::chrono::duration_cast<std::chrono::milliseconds>(
         Clock::now().time_since_epoch()).count() + 800);
     wake_word_.set_paused(mic_muted_.load());
-    if (!active()) return;
+    if (!running_.load()) return;
+    if (session_abort_.load()) {
+        // A stopped session must release the listening state. Preserve a
+        // microphone error already reported by the remote-control callback.
+        if (state_.load() != AssistantState::Error) set_state(AssistantState::Idle);
+        return;
+    }
     if (error.empty()) set_state(AssistantState::Idle);
     else set_error(error, src != TriggerSource::Text);
 }

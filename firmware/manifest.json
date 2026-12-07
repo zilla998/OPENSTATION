@@ -3,13 +3,13 @@
   "device": "yandexstation_2",
   "version": "1.6.69",
   "autonomous": true,
-  "changelog": "Добавлен экспериментальный режим GPT‑Live через локальный мост ChatGPT Plus. В веб-пульте можно переключаться между Gemini Live и GPT‑Live, сохранять адрес и токен моста и проверять соединение.",
-  "buildTimeUtc": "2026-12-07T07:55:36Z",
+  "changelog": "GPT‑Live через локальный мост ChatGPT Plus. Исправлен возврат в режим ожидания после остановки голосового диалога.",
+  "buildTimeUtc": "2026-12-07T08:11:46Z",
   "files": {
     "daemon": {
       "fileName": "openstationd",
-      "size": 4918344,
-      "sha256": "b5841f58e519e9e1a354dbd8e38c1077a44be2ab485966fdc2918a6bf9762524"
+      "size": 4918360,
+      "sha256": "8f62a76f8a27c74f2c2824fad616e3ae4fc9699fed2a5becb3b08ddc7c5cbb32"
     },
     "bootlogod": {
       "fileName": "bootlogod",
